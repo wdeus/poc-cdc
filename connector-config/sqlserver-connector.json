@@ -1,0 +1,37 @@
+{
+  "name": "sqlserver-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.sqlserver.SqlServerConnector",
+    "tasks.max": "1",
+    
+    "database.hostname": "sqlserver",
+    "database.port": "1433",
+    "database.user": "sa",
+    "database.password": "Debezium123!",
+    "database.names": "debezium_test",
+    "database.server.name": "debezium-test",
+    "database.encrypt": "false",
+    "database.trustServerCertificate": "true",
+    
+    "topic.prefix": "debezium-test",
+    
+    "table.include.list": "dbo.customers",
+    
+    "schema.history.internal.kafka.bootstrap.servers": "kafka:29092",
+    "schema.history.internal.kafka.topic": "schema-changes.debezium-test",
+    
+    "snapshot.mode": "schema_only",
+    "snapshot.isolation.mode": "snapshot",
+    
+    "include.schema.changes": "true",
+    
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "true",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "true",
+    
+    "errors.tolerance": "none",
+    "errors.log.enable": "true",
+    "errors.log.include.messages": "true"
+  }
+}
