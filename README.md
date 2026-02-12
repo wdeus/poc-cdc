@@ -1,435 +1,272 @@
-# POC: Debezium SQL Server Connector
+# POC: Replicar dados SQL Server (origem → destino) com Debezium
 
-Esta é uma Prova de conceito completa demonstrando como implementar o Debezium SQL Server Connector para capturar mudanças de dados (CDC) do SQL Server e enviá-las para Apache Kafka.
+Prova de conceito para **replicar dados de uma base SQL Server para outra**, usando CDC (Change Data Capture). A base/tabela de destino pode ser normalizada depois.
 
-## 📋 Pré-requisitos
+**Forma recomendada:** usar **Debezium Engine** (sem Kafka): um único processo lê o CDC da origem e grava na tabela de destino. Offset e schema history ficam em arquivo.
 
-- Docker e Docker Compose instalados
-- SQL Server 2016 SP1+ (Standard ou Enterprise) ou usar a imagem Docker fornecida
-- Acesso à internet para baixar imagens Docker
+---
 
-## 🏗️ Arquitetura
+## Pré-requisitos
+
+- **Docker** (ou Podman) para subir o SQL Server
+- **JDK 17+** para rodar o Engine Sink (Java)
+- **Maven** para compilar o projeto
+
+---
+
+## Arquitetura (forma atualizada)
 
 ```
-SQL Server (CDC habilitado)
+SQL Server (tabela origem, CDC habilitado)
     ↓
-Debezium Connector (Kafka Connect)
+Debezium Engine (aplicação Java — engine-sink)
     ↓
-Apache Kafka
-    ↓
-Consumidor de Eventos
+SQL Server (tabela de destino)
 ```
 
-## 🚀 Início Rápido
+- **Origem:** banco `debezium_test`, tabela `dbo.customers`
+- **Destino:** mesmo banco, tabela `dbo.customers_dest` (pode ser em outro banco depois)
+- **Sem Kafka:** offset e schema history em `engine-sink/data/`
 
-### 1. Iniciar o ambiente completo
+---
 
-**Para Docker:**
+## Passo a passo: replicar origem → destino
+
+Siga na ordem. Comandos em PowerShell; para Docker substitua por `podman` se usar Podman.
+
+### 1. Subir o SQL Server
+
+Só o SQL Server é necessário para o cenário com Engine.
+
 ```powershell
-docker-compose up -d
+docker-compose up -d sqlserver
 ```
 
-**Para Podman:**
+Aguarde 1–2 minutos até o SQL Server aceitar conexões. Teste:
+
 ```powershell
-podman compose up -d
-# ou
-podman-compose up -d
-```
-
-Isso iniciará:
-- SQL Server 2019
-- Zookeeper
-- Apache Kafka
-- Kafka Connect com Debezium SQL Server Connector
-- Schema Registry (opcional)
-
-**⚠️ IMPORTANTE:** Aguarde alguns segundos após subir os containers para que o Kafka Connect esteja completamente inicializado antes de registrar o connector.
-
-**⚠️ IMPORTANTE:** Aguarde o SQL Server estar completamente pronto antes de continuar (pode levar 1-2 minutos). 
-
-**O sqlcmd está localizado em:** `/opt/mssql-tools18/bin/sqlcmd`
-
-Para verificar:
-```powershell
-# Docker
-docker exec sqlserver find /opt -name sqlcmd
-
-# Podman
-podman exec sqlserver find /opt -name sqlcmd
-```
-
-**Teste a conexão:**
-```powershell
-# Docker
 docker exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C -Q "SELECT 1"
-
-# Podman
-podman exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C -Q "SELECT 1"
 ```
 
-**Ou use o arquivo de script diretamente (recomendado):**
+Se retornar resultado, pode seguir.
+
+### 2. Habilitar CDC no banco
+
 ```powershell
-# Docker
-Get-Content scripts/enable-cdc.sql | docker exec -i sqlserver /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "Debezium123!"
-
-# Podman
-Get-Content scripts/enable-cdc.sql | podman exec -i sqlserver /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "Debezium123!"
-```
-
-Quando o comando retornar com sucesso, o SQL Server está pronto.
-
-### 2. Habilitar CDC no SQL Server
-
-Execute o script SQL para habilitar CDC:
-
-**Método 1: Usando pipe (recomendado no PowerShell):**
-```powershell
-# Docker
 Get-Content scripts/enable-cdc.sql | docker exec -i sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C
-
-# Podman
-Get-Content scripts/enable-cdc.sql | podman exec -i sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C
 ```
 
-**Método 2: Usando bash (alternativa):**
-```powershell
-# Docker
-docker exec -i sqlserver bash -c "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Debezium123!' -C -i /scripts/enable-cdc.sql"
-
-# Podman
-podman exec -i sqlserver bash -c "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Debezium123!' -C -i /scripts/enable-cdc.sql"
-```
-
-Ou execute manualmente:
+### 3. Criar tabela de origem e habilitar CDC nela
 
 ```powershell
-# Docker
-docker exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C -d master -Q "EXEC sys.sp_cdc_enable_db"
-
-# Podman
-podman exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C -d master -Q "EXEC sys.sp_cdc_enable_db"
-```
-
-### 3. Criar tabela de exemplo e habilitar CDC
-
-**Método 1: Usando pipe (recomendado no PowerShell):**
-```powershell
-# Docker
 Get-Content scripts/create-sample-table.sql | docker exec -i sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C
-
-# Podman
-Get-Content scripts/create-sample-table.sql | podman exec -i sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C
 ```
 
-**Método 2: Usando bash (alternativa):**
-```powershell
-# Docker
-docker exec -i sqlserver bash -c "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Debezium123!' -C -i /scripts/create-sample-table.sql"
+Isso cria a tabela `dbo.customers` e ativa CDC nela.
 
-# Podman
-podman exec -i sqlserver bash -c "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Debezium123!' -C -i /scripts/create-sample-table.sql"
-```
+### 4. Conceder acesso ao CDC (obrigatório para o Debezium)
 
-### 4. Verificar se o Kafka Connect está rodando
-
-**IMPORTANTE:** Antes de registrar o connector, verifique se o Kafka Connect está acessível:
+O connector verifica acesso com `sp_cdc_help_change_data_capture`; é preciso que o usuário “veja” as capture instances. Execute:
 
 ```powershell
-# Verificar se o container está rodando
-# Docker
-docker ps | Select-String connect
-
-# Podman
-podman ps | Select-String connect
-
-# Testar se a API está respondendo (aguarde alguns segundos após subir os containers)
-try {
-    $response = Invoke-RestMethod -Uri "http://localhost:8083/connectors" -Method Get
-    Write-Host "✅ Kafka Connect está pronto!" -ForegroundColor Green
-    Write-Host "Connectors existentes: $($response -join ', ')" -ForegroundColor Cyan
-} catch {
-    Write-Host "❌ Kafka Connect ainda não está pronto. Aguarde alguns segundos e tente novamente." -ForegroundColor Yellow
-    Write-Host "Erro: $($_.Exception.Message)" -ForegroundColor Red
-}
+Get-Content scripts/grant-cdc-access.sql | docker exec -i sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C
 ```
 
-Se o comando acima retornar uma lista (mesmo que vazia `[]`), o Kafka Connect está pronto.
+(O script cria o usuário `debezium_user` e a role `cdc_reader`; o Engine deve conectar como `debezium_user` — veja passo 7. Use `podman` em vez de `docker` se for o seu caso.)  
+Apague a pasta `engine-sink/data` (se existir) antes de rodar o Engine.
 
-### 5. Registrar o Debezium Connector
-
-**No PowerShell, use Invoke-RestMethod:**
+### 5. Criar tabela de destino
 
 ```powershell
-$connectorConfig = Get-Content connector-config/sqlserver-connector.json -Raw
-Invoke-RestMethod -Uri "http://localhost:8083/connectors" -Method Post -ContentType "application/json" -Body $connectorConfig
+Get-Content scripts/create-destination-table.sql | podman exec -i sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C
 ```
 
-**Ou usando Invoke-WebRequest (alternativa):**
+Isso cria a tabela `dbo.customers_dest`. Se você já rodou o passo 4 (grant-cdc-access), conceda escrita ao `debezium_user`:
 
 ```powershell
-$connectorConfig = Get-Content connector-config/sqlserver-connector.json -Raw
-Invoke-WebRequest -Uri "http://localhost:8083/connectors" -Method Post -ContentType "application/json" -Body $connectorConfig
+podman exec -i sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C -d debezium_test -Q "GRANT INSERT, UPDATE, DELETE ON dbo.customers_dest TO debezium_user"
 ```
 
-**Se você tiver curl instalado (não o alias do PowerShell):**
+### 6. (Opcional) Carga inicial
+
+Se já existem dados em `customers` e quer que eles apareçam na destino antes de ligar o Engine:
 
 ```powershell
-# Use curl.exe explicitamente
-curl.exe -i -X POST http://localhost:8083/connectors -H "Content-Type: application/json" -d "@connector-config/sqlserver-connector.json"
+Get-Content scripts/initial-load-destination.sql | docker exec -i sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C
 ```
 
-### 6. Verificar status do connector
+### 7. Rodar o Engine Sink
+
+O Engine precisa conectar com o usuário **debezium_user** (criado no passo 4). Na pasta do projeto:
 
 ```powershell
-# PowerShell
-Invoke-RestMethod -Uri "http://localhost:8083/connectors/sqlserver-connector/status" | ConvertTo-Json
-
-# Ou com curl.exe (se instalado)
-curl.exe http://localhost:8083/connectors/sqlserver-connector/status
+cd engine-sink
+$env:DB_USER="debezium_user"; $env:DB_PASSWORD="Debezium123!"
+mvn compile exec:java
 ```
 
-## 📝 Testando a POC
+Ou, em um único comando (PowerShell):  
+`$env:DB_USER="debezium_user"; $env:DB_PASSWORD="Debezium123!"; mvn -f engine-sink compile exec:java`
 
-### Inserir dados de teste
+Ou, após `mvn package`:
 
 ```powershell
-# Docker
-docker exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C -d debezium_test -Q "INSERT INTO customers (first_name, last_name, email) VALUES ('João', 'Silva', 'joao@example.com')"
+# Windows (PowerShell)
+java -cp "target/engine-sink-1.0-SNAPSHOT.jar;target/lib/*" local.debezium.poc.EngineSinkMain
 
-# Podman
-podman exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C -d debezium_test -Q "INSERT INTO customers (first_name, last_name, email) VALUES ('João', 'Silva', 'joao@example.com')"
+# Linux / macOS
+java -cp "target/engine-sink-1.0-SNAPSHOT.jar:target/lib/*" local.debezium.poc.EngineSinkMain
 ```
 
-### Consumir eventos do Kafka
+Você deve ver mensagens como `[SINK] INSERT id=...` ou `[SINK] UPDATE id=...`. O processo faz primeiro um snapshot inicial e depois acompanha as mudanças em tempo real. Para parar: Ctrl+C.
 
-**Nota sobre o formato do tópico:** Quando `database.names` é usado na configuração do connector, o Debezium inclui o nome do banco de dados no formato do tópico:
-- Formato: `{topic.prefix}.{database.name}.{schema}.{table}`
-- Exemplo: `debezium-test.debezium_test.dbo.customers`
+### 8. Testar a replicação
+
+Em outro terminal, insira ou altere dados na origem:
 
 ```powershell
-# Docker
-docker exec -it kafka kafka-console-consumer --bootstrap-server localhost:9092 --topic debezium-test.debezium_test.dbo.customers --from-beginning
-
-# Podman
-podman exec -it kafka kafka-console-consumer --bootstrap-server localhost:9092 --topic debezium-test.debezium_test.dbo.customers --from-beginning
+docker exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C -d debezium_test -Q "INSERT INTO customers (first_name, last_name, email) VALUES ('Teste', 'Engine', 'teste@example.com')"
 ```
 
-### Usar o consumidor Python
+Ou use o script:
 
-```bash
-cd consumers
-pip install -r requirements.txt
-python consumer.py
+```powershell
+Get-Content scripts/insert-test-data.sql | docker exec -i sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C
 ```
 
-## 📁 Estrutura do Projeto
+Confira na tabela de destino:
+
+```powershell
+docker exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "Debezium123!" -C -d debezium_test -Q "SELECT * FROM customers_dest"
+```
+
+---
+
+## Configuração do Engine Sink
+
+Variáveis de ambiente (opcional). Valores padrão:
+
+| Variável     | Padrão        | Descrição          |
+|-------------|----------------|--------------------|
+| DB_HOST     | localhost      | Host do SQL Server |
+| DB_PORT     | 1433           | Porta              |
+| DB_NAME     | debezium_test  | Nome do banco      |
+| DB_USER     | sa             | Usuário            |
+| DB_PASSWORD | Debezium123!   | Senha              |
+
+Exemplo (PowerShell):
+
+```powershell
+$env:DB_HOST="localhost"; $env:DB_NAME="debezium_test"; mvn -f engine-sink exec:java
+```
+
+---
+
+## Estrutura do projeto
 
 ```
 debezium-poc/
-├── README.md                          # Documentação completa
-├── docker-compose.yml                 # Ambiente Docker completo
-├── setup.ps1                          # Script de setup automatizado (PowerShell)
-├── .gitignore                         # Arquivos a ignorar no Git
-├── connector-config/
-│   └── sqlserver-connector.json      # Configuração do Debezium Connector
+├── README.md                     # Este arquivo
+├── docker-compose.yml            # SQL Server (+ opcional: Kafka, Connect)
+├── connector-config/             # Usado apenas no cenário com Kafka
+│   └── sqlserver-connector.json
 ├── scripts/
-│   ├── enable-cdc.sql                 # Habilitar CDC no banco
-│   ├── create-sample-table.sql        # Criar tabela de exemplo
-│   └── insert-test-data.sql           # Dados de teste
-└── consumers/
-    ├── consumer.py                    # Consumidor Python
-    └── requirements.txt               # Dependências Python
+│   ├── enable-cdc.sql            # Habilitar CDC no banco
+│   ├── create-sample-table.sql   # Tabela origem (customers) + CDC
+│   ├── grant-cdc-access.sql      # Permissão no schema cdc (obrigatório)
+│   ├── create-destination-table.sql  # Tabela destino (customers_dest)
+│   ├── initial-load-destination.sql  # Carga inicial opcional
+│   └── insert-test-data.sql      # Dados de teste
+├── engine-sink/                  # ★ Replicação origem → destino (sem Kafka)
+│   ├── pom.xml
+│   ├── README.md
+│   └── src/.../EngineSinkMain.java
+└── consumers/                    # Usado apenas no cenário com Kafka
+    ├── consumer.py
+    ├── consumer_sink.py
+    └── requirements.txt
 ```
 
-## 🔧 Configuração Detalhada
+---
 
-### Configuração do Connector
+## Tabela de destino e normalização
 
-O arquivo `connector-config/sqlserver-connector.json` contém todas as configurações necessárias:
+- Por padrão, `customers_dest` espelha a origem. Você pode alterar o schema (colunas, PK, índices) para um modelo normalizado.
+- A lógica de escrita está em `EngineSinkMain.java`, na classe `DestinationWriter`. Para normalizar (várias tabelas, renomear colunas, enriquecer), altere os métodos `insert`, `update` e `delete` e as tabelas de destino conforme o novo modelo.
 
-- **Database host**: `sqlserver:1433`
-- **Database name**: `debezium_test`
-- **Username**: `sa`
-- **Password**: `Debezium123!`
-- **Topic prefix**: `debezium-test`
+---
 
-### Personalizar Configuração
+## Opção: usar com Kafka (múltiplos consumidores / replay)
 
-Edite `connector-config/sqlserver-connector.json` para ajustar:
-- Nomes de tabelas (usando `table.include.list`)
-- Prefixo dos tópicos Kafka
-- Modo de snapshot
-- Filtros de schema
+Se precisar de Kafka (vários consumidores, retenção de eventos, replay):
 
-## 📊 Monitoramento
+1. Subir o ambiente completo: `docker-compose up -d`
+2. Habilitar CDC e criar tabelas (passos 2–4 acima)
+3. Registrar o connector:  
+   `Invoke-RestMethod -Uri "http://localhost:8083/connectors" -Method Post -ContentType "application/json" -Body (Get-Content connector-config/sqlserver-connector.json -Raw)`
+4. Consumir eventos (ex.: `consumers/consumer.py`) ou usar o sink Python (`consumers/consumer_sink.py`) para gravar na tabela destino.
 
-### Verificar métricas do connector
+O arquivo `connector-config/sqlserver-connector.json` contém a configuração do connector (host, banco, tabelas, snapshot, etc.).
+
+---
+
+## Troubleshooting
+
+### Engine não conecta no SQL Server
+
+- Confirme que o container está rodando: `docker ps`
+- Se o Engine roda na sua máquina e o SQL Server no Docker, use `DB_HOST=localhost` e a porta 1433 mapeada no `docker-compose`.
+
+### CDC não habilitado
+
+No SQL Server:
+
+```sql
+SELECT name, is_cdc_enabled FROM sys.databases WHERE name = 'debezium_test';
+SELECT name, is_tracked_by_cdc FROM sys.tables WHERE name = 'customers';
+```
+
+Se `is_cdc_enabled` ou `is_tracked_by_cdc` for 0, refaça os passos 2 e 3.
+
+### Eventos não aparecem na destino
+
+- Verifique se a tabela de destino existe: `SELECT * FROM customers_dest`
+- Confira no console do Engine se há erros ou mensagens `[SINK]` ou `[DEBUG] Evento recebido`
+- **Offset antigo:** se o Engine já rodou antes, ele pode estar retomando de um offset onde não há novos eventos. Apague a pasta de estado e suba de novo para forçar snapshot completo:
+  ```powershell
+  Remove-Item -Recurse -Force engine-sink\data
+  cd engine-sink; mvn compile exec:java
+  ```
+- **SQL Server Agent:** o CDC do SQL Server depende do Agent. No container, ele costuma vir habilitado (`MSSQL_AGENT_ENABLED=true`). Se usar SQL Server instalado, verifique se o serviço SQL Server Agent está rodando.
+- Para novo deploy, o snapshot inicial pode demorar; aguarde alguns segundos e confira os logs.
+
+---
+
+## Segurança
+
+Esta POC usa credenciais simples para teste. Em produção:
+
+- Use senhas fortes e usuários com permissão mínima
+- Configure SSL/TLS e rede adequadamente
+
+---
+
+## Limpeza
+
+Parar e remover containers (e volumes):
 
 ```powershell
-# Status do connector
-Invoke-RestMethod -Uri "http://localhost:8083/connectors/sqlserver-connector/status" | ConvertTo-Json
-
-# Configuração do connector
-Invoke-RestMethod -Uri "http://localhost:8083/connectors/sqlserver-connector/config" | ConvertTo-Json
-
-# Listar todos os connectors
-Invoke-RestMethod -Uri "http://localhost:8083/connectors" | ConvertTo-Json
-
-# Ou usando curl.exe (se instalado)
-curl.exe http://localhost:8083/connectors/sqlserver-connector/status
-curl.exe http://localhost:8083/connectors/sqlserver-connector/config
-curl.exe http://localhost:8083/connectors
-```
-
-### Ver logs do Kafka Connect
-
-```powershell
-# Docker
-docker logs connect -f
-
-# Podman
-podman logs connect -f
-```
-
-### Ver logs do SQL Server
-
-```powershell
-# Docker
-docker logs sqlserver -f
-
-# Podman
-podman logs sqlserver -f
-```
-
-## 🧪 Cenários de Teste
-
-### 1. Teste de INSERT
-
-```sql
-INSERT INTO customers (first_name, last_name, email) 
-VALUES ('Maria', 'Santos', 'maria@example.com');
-```
-
-### 2. Teste de UPDATE
-
-```sql
-UPDATE customers 
-SET email = 'maria.nova@example.com' 
-WHERE first_name = 'Maria';
-```
-
-### 3. Teste de DELETE
-
-```sql
-DELETE FROM customers 
-WHERE first_name = 'Maria';
-```
-
-### 4. Teste de múltiplas transações
-
-```sql
-BEGIN TRANSACTION;
-INSERT INTO customers (first_name, last_name, email) VALUES ('Pedro', 'Costa', 'pedro@example.com');
-INSERT INTO customers (first_name, last_name, email) VALUES ('Ana', 'Lima', 'ana@example.com');
-COMMIT;
-```
-
-## 🔍 Estrutura dos Eventos
-
-Os eventos gerados pelo Debezium seguem este formato:
-
-```json
-{
-  "before": null,
-  "after": {
-    "id": 1,
-    "first_name": "João",
-    "last_name": "Silva",
-    "email": "joao@example.com"
-  },
-  "source": {
-    "version": "2.5.0.Final",
-    "connector": "sqlserver",
-    "name": "debezium-test",
-    "ts_ms": 1234567890,
-    "snapshot": "false",
-    "db": "debezium_test",
-    "schema": "dbo",
-    "table": "customers",
-    "change_lsn": "00000025:00000398:0001",
-    "commit_lsn": "00000025:00000398:0002"
-  },
-  "op": "c",
-  "ts_ms": 1234567890
-}
-```
-
-- **op**: Operação (`c`=create, `u`=update, `d`=delete, `r`=read/snapshot)
-- **before**: Estado anterior (null para INSERT)
-- **after**: Estado atual (null para DELETE)
-- **source**: Metadados da origem
-
-## 🛠️ Troubleshooting
-
-### Connector não inicia
-
-1. Verifique se o SQL Server está rodando:
-   ```bash
-   docker ps | grep sqlserver
-   ```
-
-2. Verifique se CDC está habilitado:
-   ```sql
-   SELECT name, is_cdc_enabled FROM sys.databases;
-   ```
-
-3. Verifique logs:
-   ```bash
-   docker logs connect
-   ```
-
-### Eventos não aparecem
-
-1. Verifique se a tabela tem CDC habilitado:
-   ```sql
-   SELECT name, is_tracked_by_cdc FROM sys.tables WHERE name = 'customers';
-   ```
-
-2. Verifique se há dados na tabela CDC:
-   ```sql
-   SELECT * FROM cdc.dbo_customers_CT;
-   ```
-
-3. Verifique os tópicos Kafka:
-   ```bash
-   docker exec -it kafka kafka-topics --list --bootstrap-server localhost:9092
-   ```
-
-## 🔐 Segurança
-
-⚠️ **ATENÇÃO**: Esta POC usa credenciais padrão para facilitar o teste. Em produção:
-
-- Use senhas fortes
-- Configure SSL/TLS
-- Use usuários com permissões mínimas necessárias
-- Configure firewall e rede adequadamente
-
-## 📚 Recursos Adicionais
-
-- [Documentação Oficial Debezium SQL Server](https://debezium.io/documentation/reference/stable/connectors/sqlserver.html)
-- [Kafka Connect REST API](https://kafka.apache.org/documentation/#connect_rest)
-- [SQL Server CDC Documentation](https://docs.microsoft.com/en-us/sql/relational-databases/track-changes/about-change-data-capture-sql-server)
-
-## 🧹 Limpeza
-
-Para parar e remover todos os containers:
-
-```bash
 docker-compose down -v
 ```
 
-Isso remove também os volumes, limpando todos os dados.
+---
 
-## 📝 Licença
+## Referências
 
-Esta POC é apenas para fins educacionais e de demonstração.
+- [Debezium SQL Server Connector](https://debezium.io/documentation/reference/stable/connectors/sqlserver.html)
+- [Debezium Engine](https://debezium.io/documentation/reference/stable/development/engine.html)
+- [SQL Server CDC](https://docs.microsoft.com/en-us/sql/relational-databases/track-changes/about-change-data-capture-sql-server)
+
+---
+
+*POC para fins educacionais e de demonstração.*

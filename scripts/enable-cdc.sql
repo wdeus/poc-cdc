@@ -46,3 +46,7 @@ GO
 
 PRINT 'Script de habilitação de CDC concluído!';
 GO
+ript de habilitação de CDC concluído!';
+GOO
+ript de habilitação de CDC concluído!';
+GO

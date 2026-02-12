@@ -1,6 +1,9 @@
 # Docker volumes
 sqlserver-data/
 
+# Debezium Engine (offset e schema history em arquivo)
+engine-sink/data/
+
 # Python
 __pycache__/
 *.py[cod]
